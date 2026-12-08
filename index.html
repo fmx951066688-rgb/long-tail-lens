@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Long-Tail Lens — Solana token research brief</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 1rem; line-height: 1.5; color: #111; }
+    h1 { font-size: 1.6rem; }
+    form { display: flex; gap: 0.5rem; margin: 1.5rem 0; }
+    input[type="text"] { flex: 1; padding: 0.6rem; font-size: 1rem; min-width: 0; }
+    button { padding: 0.6rem 1.2rem; font-size: 1rem; cursor: pointer; }
+    button:disabled { opacity: 0.6; cursor: wait; }
+    section { border: 1px solid #ddd; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
+    section h2 { font-size: 1.1rem; margin-top: 0; }
+    .empty { color: #666; }
+    .muted { color: #666; font-size: 0.9rem; }
+    .warn { background: #fff8e1; border: 1px solid #f0d060; border-radius: 6px; padding: 0.6rem 0.8rem; margin: 0.5rem 0; }
+    .big { font-size: 1.5rem; font-weight: 700; }
+    .up { color: #0a7a2f; }
+    .down { color: #b00; }
+    table { border-collapse: collapse; width: 100%; font-size: 0.95rem; }
+    th, td { text-align: left; padding: 0.35rem 0.4rem; border-bottom: 1px solid #eee; vertical-align: top; }
+    th { color: #666; font-weight: 600; }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    .flag { border-left: 4px solid #999; padding: 0.4rem 0.7rem; margin: 0.5rem 0; background: #fafafa; }
+    .flag.high { border-left-color: #b00; background: #fdf0f0; }
+    .flag.medium { border-left-color: #c80; background: #fff8e6; }
+    .flag.info { border-left-color: #06c; background: #eef4fc; }
+    .flag .tag { font-weight: 700; text-transform: uppercase; font-size: 0.75rem; letter-spacing: 0.04em; }
+    #error { color: #b00; }
+    #loading { color: #666; }
+    footer { margin-top: 2rem; font-size: 0.85rem; color: #666; }
+    .mono { font-family: ui-monospace, monospace; font-size: 0.85rem; word-break: break-all; }
+    svg.spark { display: block; margin-top: 0.5rem; }
+  </style>
+</head>
+<body>
+  <h1>Long-Tail Lens</h1>
+  <p>Paste a Solana token mint address and get a one-page, plain-English research brief.</p>
+
+  <form id="brief-form">
+    <input type="text" id="mint" placeholder="Solana token mint address" autocomplete="off" spellcheck="false" aria-label="Solana token mint address">
+    <button type="submit" id="submit-btn">Generate brief</button>
+  </form>
+  <p id="error" role="alert"></p>
+  <p id="loading" hidden>Fetching live data from CoinGecko…</p>
+
+  <main id="brief" hidden>
+    <p class="muted" id="brief-meta"></p>
+
+    <section id="price-momentum">
+      <h2>Price &amp; momentum</h2>
+      <div class="content"><p class="empty">No brief generated yet.</p></div>
+    </section>
+
+    <section id="pools">
+      <h2>Pools</h2>
+      <div class="content"><p class="empty">No brief generated yet.</p></div>
+    </section>
+
+    <section id="holders">
+      <h2>Holders</h2>
+      <div class="content"><p class="empty">No brief generated yet.</p></div>
+    </section>
+
+    <section id="history-check">
+      <h2>History check</h2>
+      <div class="content"><p class="empty">No brief generated yet.</p></div>
+    </section>
+
+    <section id="red-flags">
+      <h2>Red flags</h2>
+      <div class="content"><p class="empty">No brief generated yet.</p></div>
+    </section>
+  </main>
+
+  <footer>Data by CoinGecko API</footer>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    }[c]));
+
+    function fmtUsd(v, digits) {
+      if (v == null || !Number.isFinite(v)) return '—';
+      if (v === 0) return '$0';
+      const abs = Math.abs(v);
+      if (abs < 0.0001) return '$' + v.toExponential(2);
+      if (abs < 1) return '$' + v.toFixed(4);
+      return '$' + v.toLocaleString('en-US', { maximumFractionDigits: digits ?? 2 });
+    }
+    function fmtPct(v) {
+      if (v == null || !Number.isFinite(v)) return '—';
+      const sign = v > 0 ? '+' : '';
+      return sign + v.toFixed(1) + '%';
+    }
+    function pctClass(v) {
+      if (v == null) return '';
+      return v > 0 ? 'up' : v < 0 ? 'down' : '';
+    }
+    function fmtDate(iso) {
+      if (!iso) return '—';
+      const d = new Date(iso);
+      return Number.isNaN(d.getTime()) ? '—' : d.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
+    }
+    function unavailableNote(section, data) {
+      const u = (data.unavailable || []).find((x) => x.section === section);
+      return u ? '<p class="warn">' + esc(u.reason) + '</p>' : '';
+    }
+    function sparklineSvg(values) {
+      if (!values || values.length < 2) return '';
+      const w = 320, h = 64, pad = 4;
+      const min = Math.min(...values), max = Math.max(...values);
+      const span = (max - min) || 1;
+      const pts = values.map((v, i) => {
+        const x = pad + (i / (values.length - 1)) * (w - 2 * pad);
+        const y = pad + (1 - (v - min) / span) * (h - 2 * pad);
+        return x.toFixed(1) + ',' + y.toFixed(1);
+      }).join(' ');
+      const last = values[values.length - 1], first = values[0];
+      const color = last >= first ? '#0a7a2f' : '#b00';
+      return '<svg class="spark" width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h +
+        '" role="img" aria-label="7-day price sparkline"><polyline points="' + pts +
+        '" fill="none" stroke="' + color + '" stroke-width="2"/></svg>';
+    }
+
+    function renderPrice(data) {
+      const p = data.price || {};
+      const chg = p.change || {};
+      let html = unavailableNote('price', data);
+      if (p.usd == null && !p.name) {
+        html += '<p class="empty">No price data available for this token.</p>';
+      } else {
+        html += '<p><span class="big">' + fmtUsd(p.usd, 6) + '</span>' +
+          (p.name ? ' <span class="muted">' + esc(p.name) + (p.symbol ? ' (' + esc(p.symbol) + ')' : '') + '</span>' : '') + '</p>';
+        html += '<table><tbody>' +
+          '<tr><th>24h change</th><td class="num ' + pctClass(chg.h24) + '">' + fmtPct(chg.h24) + '</td></tr>' +
+          '<tr><th>7d change' + (p.change7d != null && chg.h24 == null ? ' (from sparkline)' : '') + '</th><td class="num ' + pctClass(p.change7d) + '">' + fmtPct(p.change7d) + '</td></tr>' +
+          '<tr><th>1h change</th><td class="num ' + pctClass(chg.h1) + '">' + fmtPct(chg.h1) + '</td></tr>' +
+          '<tr><th>5m change</th><td class="num ' + pctClass(chg.m5) + '">' + fmtPct(chg.m5) + '</td></tr>' +
+          '<tr><th>24h volume</th><td class="num">' + fmtUsd(p.volume24hUsd, 0) + '</td></tr>' +
+          '<tr><th>Market cap</th><td class="num">' + fmtUsd(p.marketCapUsd, 0) + '</td></tr>' +
+          '<tr><th>Fully diluted valuation</th><td class="num">' + fmtUsd(p.fdvUsd, 0) + '</td></tr>' +
+          '</tbody></table>';
+        if (p.changeSource === 'top_pool') {
+          html += '<p class="muted">Intraday changes are from the top pool — the token endpoint does not publish them.</p>';
+        }
+        if (data.sparkline && data.sparkline.length >= 2) {
+          html += '<p class="muted">7-day sparkline' +
+            (data.sparklineSource === 'ohlcv' ? ' (daily closes, top pool)' : ' (CoinGecko market chart)') +
+            '</p>' + sparklineSvg(data.sparkline);
+        } else {
+          html += '<p class="muted">7-day sparkline unavailable for this token.</p>';
+        }
+      }
+      html += '<p class="muted">Data by CoinGecko API</p>';
+      $('price-momentum').querySelector('.content').innerHTML = html;
+    }
+
+    function renderPools(data) {
+      let html = unavailableNote('pools', data);
+      const pools = data.pools || [];
+      if (!pools.length) {
+        html += '<p class="empty">No pools found for this token.</p>';
+      } else {
+        html += '<table><thead><tr><th>Pool</th><th>DEX</th><th class="num">Liquidity</th><th class="num">24h volume</th></tr></thead><tbody>';
+        for (const pool of pools) {
+          html += '<tr><td>' + esc(pool.pair || pool.address || '—') + '</td><td>' + esc(pool.dex || '—') + '</td>' +
+            '<td class="num">' + fmtUsd(pool.reserveUsd, 0) + '</td>' +
+            '<td class="num">' + fmtUsd(pool.volume24hUsd, 0) + '</td></tr>';
+        }
+        html += '</tbody></table>';
+      }
+      html += '<p class="muted">Data by CoinGecko API</p>';
+      $('pools').querySelector('.content').innerHTML = html;
+    }
+
+    function renderHolders(data) {
+      const h = data.holders || {};
+      let html = unavailableNote('holders', data);
+      if (h.count == null && h.top10SharePct == null) {
+        html += h.unavailableReason === 'needs-api-key'
+          ? '<p class="empty">Holder data needs a CoinGecko API key (see note above).</p>'
+          : '<p class="empty">No holder data available for this token.</p>';
+      } else {
+        html += '<table><tbody>';
+        if (h.count != null) html += '<tr><th>Holder count</th><td class="num">' + h.count.toLocaleString('en-US') + '</td></tr>';
+        if (h.top10SharePct != null) html += '<tr><th>Top 10 holders</th><td class="num">' + h.top10SharePct.toFixed(1) + '% of supply</td></tr>';
+        if (h.distribution) {
+          html += '<tr><th>Holders 11–20</th><td class="num">' + (h.distribution.top11_20 != null ? h.distribution.top11_20.toFixed(1) + '%' : '—') + '</td></tr>';
+          html += '<tr><th>Holders 21–40</th><td class="num">' + (h.distribution.top21_40 != null ? h.distribution.top21_40.toFixed(1) + '%' : '—') + '</td></tr>';
+          html += '<tr><th>All other holders</th><td class="num">' + (h.distribution.rest != null ? h.distribution.rest.toFixed(1) + '%' : '—') + '</td></tr>';
+        }
+        html += '</tbody></table>';
+        if (h.topHolders && h.topHolders.length) {
+          html += '<p class="muted">Largest holders (Analyst data):</p><table><tbody>';
+          for (const th of h.topHolders) {
+            html += '<tr><td class="mono">' + esc(th.address || '—') + '</td><td class="num">' +
+              (th.percentage != null ? th.percentage.toFixed(2) + '%' : '—') + '</td></tr>';
+          }
+          html += '</tbody></table>';
+        } else if (data.keyTier === 'pro') {
+          html += '<p class="muted">The exact top-10 holder list was not returned for this token (Analyst holder data is in Beta); the concentration buckets above are the fallback view.</p>';
+        } else if (data.keyTier !== 'pro') {
+          html += '<p class="muted">Exact top-10 holder list needs the Analyst API key; the concentration buckets above are the Demo-tier view.</p>';
+        }
+      }
+      const ti = data.tokenInfo || {};
+      if (ti.gtScore != null || ti.developerHoldingPct != null) {
+        html += '<table><tbody>';
+        if (ti.gtScore != null) html += '<tr><th>CoinGecko trust score</th><td class="num">' + ti.gtScore + ' / 100</td></tr>';
+        if (ti.developerHoldingPct != null) html += '<tr><th>Developer holding</th><td class="num">' + ti.developerHoldingPct.toFixed(1) + '%</td></tr>';
+        html += '</tbody></table>';
+      }
+      html += '<p class="muted">Data by CoinGecko API</p>';
+      $('holders').querySelector('.content').innerHTML = html;
+    }
+
+    function renderHistory(data) {
+      const hist = data.history || {};
+      let html = unavailableNote('history', data);
+      html += '<table><tbody>' +
+        '<tr><th>Top pool created</th><td class="num">' + fmtDate(hist.poolCreatedAt) + '</td></tr>' +
+        '<tr><th>Pool age</th><td class="num">' + (hist.poolAgeDays != null ? hist.poolAgeDays + ' days' : '—') + '</td></tr>' +
+        '<tr><th>Daily price candles</th><td class="num">' + (hist.candles || 0) + ' (up to ~6 months)</td></tr>' +
+        '<tr><th>Drawdown from 6-month high</th><td class="num">' + (hist.drawdownFromHighPct != null ? hist.drawdownFromHighPct.toFixed(1) + '%' : '—') + '</td></tr>' +
+        '<tr><th>Longest quiet stretch</th><td class="num">' + (hist.quietGapDays != null ? hist.quietGapDays + ' days with no volume' : '—') + '</td></tr>' +
+        '<tr><th>Died and came back?</th><td class="num">' +
+        (hist.diedAndReturned === true ? 'Yes — ' + esc(hist.diedAndReturnedEvidence || '') :
+          hist.diedAndReturned === false ? 'No sign of it' : '—') + '</td></tr>' +
+        '</tbody></table>';
+      html += '<p class="muted">Pool age and history come from the top pool\u2019s onchain data; \u201cdied and came back\u201d is derived from gaps in daily trading volume, not a CoinGecko flag. Data by CoinGecko API</p>';
+      $('history-check').querySelector('.content').innerHTML = html;
+    }
+
+    function renderFlags(data) {
+      const flags = data.redFlags || [];
+      let html = '';
+      if (!flags.length) {
+        html += '<p class="empty">No red flags from the checks above — that is not a clean bill of health, just what this data can see.</p>';
+      } else {
+        for (const f of flags) {
+          html += '<div class="flag ' + esc(f.level) + '"><span class="tag">' + esc(f.level) + '</span><br>' + esc(f.text) + '</div>';
+        }
+      }
+      html += '<p class="muted">These flags are derived from CoinGecko data only. This is research, not investment advice. Data by CoinGecko API</p>';
+      $('red-flags').querySelector('.content').innerHTML = html;
+    }
+
+    function renderBrief(data) {
+      $('brief-meta').innerHTML = 'Brief for <span class="mono">' + esc(data.mint) + '</span> · generated ' +
+        new Date(data.generatedAt).toLocaleString('en-US') + ' · API tier: ' + esc(data.keyTier);
+      renderPrice(data);
+      renderPools(data);
+      renderHolders(data);
+      renderHistory(data);
+      renderFlags(data);
+      $('brief').hidden = false;
+    }
+
+    $('brief-form').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const mint = $('mint').value.trim();
+      const errorEl = $('error');
+      const loadingEl = $('loading');
+      const btn = $('submit-btn');
+      errorEl.textContent = '';
+      if (!mint) {
+        errorEl.textContent = 'Enter a Solana token mint address.';
+        return;
+      }
+      btn.disabled = true;
+      loadingEl.hidden = false;
+      try {
+        const res = await fetch('/api/brief?mint=' + encodeURIComponent(mint));
+        const data = await res.json();
+        if (!res.ok) {
+          if (res.status === 429) {
+            errorEl.textContent = (data.error || 'Rate limited.') +
+              ' Try again in ' + (data.retry_after_seconds || 60) + ' seconds.';
+          } else {
+            errorEl.textContent = data.error || ('Request failed: ' + res.status);
+          }
+          return;
+        }
+        renderBrief(data);
+      } catch (err) {
+        errorEl.textContent = 'Could not reach the brief API: ' + err.message;
+      } finally {
+        btn.disabled = false;
+        loadingEl.hidden = true;
+      }
+    });
+  </script>
+</body>
+</html>
